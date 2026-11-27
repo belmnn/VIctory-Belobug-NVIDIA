@@ -5,6 +5,8 @@
 #   scripts/play-linux.sh setup                    Wine prefix + vkd3d-proton/DXVK from Proton, checks
 #   scripts/play-linux.sh build [--release]        cross-compile with cargo-xwin
 #   scripts/play-linux.sh check                    open D3D12 on the card and print what it reports
+#   scripts/play-linux.sh visual [folder]          draw a 3D scene through the shader translator, save PNGs
+#                                                  (default folder ~/victory-visual); no game needed
 #   scripts/play-linux.sh run <exe> [options]      start the title (options below)
 #   scripts/play-linux.sh victory <args...>        any victory.exe command (shaders, warm, config, ...)
 #
@@ -49,7 +51,7 @@ wine_env() {
     export WINEPREFIX=$prefix
     export WINEDEBUG=${WINEDEBUG:--all}
     # Ours (native) first: vkd3d-proton for D3D12, DXVK's dxgi beside it. winemenubuilder off: no desktop entries.
-    export WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=n,b;winemenubuilder.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
+    export WINEDLLOVERRIDES="d3d12,d3d12core,dxgi,d3dcompiler_47=n,b;winemenubuilder.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
     # DXVK reports NVIDIA cards as AMD by default. This project takes AMD-only
     # paths when it sees AMD's vendor id (indirect.rs, emit/host.rs), so the
     # card has to be reported as what it is.
@@ -90,6 +92,30 @@ cmd_setup() {
     cp -f "$lib"/dxvk/x86_64-windows/dxgi.dll "$sys"/
     note "vkd3d-proton (d3d12, d3d12core) and DXVK (dxgi) copied into the prefix"
 
+    # The runtime compiles its own helper passes (indirect clamp, ambient,
+    # light probes) with D3DCompile; Wine's builtin d3dcompiler_47 fails on
+    # them (E_FAIL), Microsoft's does not. Take one from VICTORY_D3DCOMPILER
+    # or a game/tool already on this PC; else winetricks fetches it.
+    local d3dc=${VICTORY_D3DCOMPILER:-} cand
+    if [[ -z $d3dc ]]; then
+        for cand in "$HOME"/Unity/Hub/Editor/*/Editor/Data/Tools/D3DCompiler_47.dll \
+                    "$HOME"/.local/share/Steam/steamapps/common/*/d3dcompiler_47.dll \
+                    "$HOME"/.local/share/Steam/steamapps/common/*/*/d3dcompiler_47.dll \
+                    "$HOME"/.steam/steam/steamapps/common/*/d3dcompiler_47.dll; do
+            [[ -f $cand ]] && file -b "$cand" | grep -q 'PE32+.*x86-64' && strings -el "$cand" | grep -q 'Microsoft Corporation' \
+                && { d3dc=$cand; break; }
+        done
+    fi
+    if [[ -n $d3dc ]]; then
+        cp -f "$d3dc" "$sys/d3dcompiler_47.dll"
+        note "Microsoft's d3dcompiler_47 copied in from $d3dc"
+    elif command -v winetricks >/dev/null; then
+        note "no Microsoft d3dcompiler_47 found here; winetricks downloads it from Microsoft"
+        winetricks -q d3dcompiler_47 || note "WARNING: winetricks failed; the runtime's helper passes will not build"
+    else
+        note "WARNING: no Microsoft d3dcompiler_47.dll: set VICTORY_D3DCOMPILER to one, or install winetricks"
+    fi
+
     command -v vulkaninfo >/dev/null && vulkaninfo --summary 2>/dev/null | grep -m1 deviceName | sed 's/^ */play-linux: Vulkan: /' >&2 || true
     grep -qm1 avx2 /proc/cpuinfo || note "WARNING: this CPU has no AVX2; the title needs it"
     local ram; ram=$(awk '/MemTotal/ {print int($2/1048576)}' /proc/meminfo)
@@ -127,6 +153,23 @@ cmd_check() {
         | grep -E 'host D3D12 (adapter|device)|wave lanes|view heaps|Hiding actual GPU|vendor ID|error|Error' || true
     note "('Path not found' at the end is warm finding no pipeline book yet: expected before the first run)"
     note "vendor should be 0x10de (NVIDIA); 0x1002 means DXVK is still hiding the card"
+}
+
+cmd_visual() {
+    local out=${1:-$HOME/victory-visual}
+    [[ -f $prefix/drive_c/windows/system32/d3dcompiler_47.dll ]] || die "the prefix is not set up: scripts/play-linux.sh setup"
+    mkdir -p "$out"
+    local xwin; xwin=$(command -v cargo-xwin || echo "$HOME/.cargo/bin/cargo-xwin")
+    cd "$root"
+    # The tests in crates/victory-shader/src/emit/visual_tests.rs, built for Windows.
+    local exe
+    exe=$("$xwin" test --locked --no-run -p victory-shader --target "$target" --message-format=json 2>/dev/null \
+        | grep -o '"executable":"[^"]*victory_shader-[^"]*"' | tail -1 | cut -d'"' -f4) || true
+    [[ -n $exe && -f $exe ]] || die "the shader tests did not build: cargo xwin test -p victory-shader --target $target"
+    wine_env
+    VICTORY_VISUAL_OUT=$(winpath "$out") "$wine" "$exe" visual_tests --nocapture --test-threads=1 2>&1 \
+        | grep -E 'frame|got|test result|panicked|differs|FAILED' | sed 's/^/play-linux: /' >&2
+    note "frames in $out"
 }
 
 cmd_run() {
@@ -180,10 +223,11 @@ case ${1:-} in
     setup) shift; cmd_setup "$@" ;;
     build) shift; cmd_build "$@" ;;
     check) shift; cmd_check ;;
+    visual) shift; cmd_visual "$@" ;;
     run) shift; cmd_run "$@" ;;
     victory) shift
         # Linux paths that exist (shader archives, the game folder) become Windows paths.
         args=(); for a in "$@"; do if [[ $a == /* && -e $a ]]; then args+=("$(winpath "$a")"); else args+=("$a"); fi; done
         run_victory diag "${args[@]}" ;;
-    *) sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    *) sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

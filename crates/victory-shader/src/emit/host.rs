@@ -768,7 +768,8 @@ pub struct Draw<'a> {
     pub textures: &'a [(u32, u32, &'a [[f32; 4]])],
     /// Samplers at sampler-heap indices 0..
     pub samplers: &'a [D3D12_SAMPLER_DESC],
-    /// Three vertices of stride bytes (none for position-free layouts).
+    /// Vertices of stride bytes, three to a triangle (none for
+    /// position-free layouts).
     pub vertices: &'a [f32],
     pub stride: u32,
     pub size: (u32, u32),
@@ -1025,7 +1026,9 @@ impl Host {
                 let list6: ID3D12GraphicsCommandList6 = list.cast().map_err(err)?;
                 list6.DispatchMesh(d.mesh_groups, 1, 1);
             } else {
-                list.DrawInstanced(3, 1, 0, 0);
+                // (Three unless a vertex buffer holds more: a whole mesh.)
+                let count = if d.stride > 0 { (d.vertices.len() * 4 / d.stride as usize).max(3) } else { 3 };
+                list.DrawInstanced(count as u32, 1, 0, 0);
             }
             list.ResourceBarrier(&[transition(
                 &target,

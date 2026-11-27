@@ -85,6 +85,9 @@ What is known to be wrong:
 
 ## How to run it
 
+On Linux (NVIDIA, under Wine + vkd3d-proton): see [docs/linux.md](docs/linux.md)
+and `scripts/play-linux.sh`.
+
 You need Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader
 model 6.6 and mesh shaders, Rust (the toolchain is pinned), the MSVC build
 tools, and your own dump of the title.

@@ -2032,8 +2032,99 @@ fn known_holes() -> bool {
 
 /// Whether `block` lies in a placeholder: a reservation in which pages come
 /// to be only by mapping a view (or an allocation) in its place, which an
-/// ordinary commit cannot do.
+/// ordinary commit cannot do. Asked of the host where it tells (Windows);
+/// where it does not (Wine answers `MemoryRegionInformationEx` without the
+/// placeholder flag), the reservations the runtime made as placeholders
+/// ([`title_memory_placeholder`]) answer instead.
 fn placeholder(block: usize) -> bool {
+    if host_tells_placeholders() {
+        return host_placeholder(block);
+    }
+    let kept = PLACEHOLDERS.read().unwrap_or_else(|e| e.into_inner()).range(..=block).next_back().is_some_and(|(_, &end)| block < end);
+    // A part a view or an allocation took the place of is none any more,
+    // until it is let go again with its placeholder kept.
+    kept && {
+        use windows_sys::Win32::System::Memory::{MEM_MAPPED, MEM_RESERVE, MEMORY_BASIC_INFORMATION, VirtualQuery};
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: a query of an address into our own answer.
+        let n = unsafe { VirtualQuery((block * BLOCK) as *const _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+        // (The reserved pages of a view of a reserved section are no
+        // placeholder's either: an ordinary commit fills them.)
+        n != 0 && info.State == MEM_RESERVE && info.Type != MEM_MAPPED
+    }
+}
+
+/// The runtime's placeholder reservations by first block: their end
+/// (exclusive). Only consulted where the host does not tell
+/// ([`host_tells_placeholders`]).
+static PLACEHOLDERS: std::sync::RwLock<BTreeMap<usize, usize>> = std::sync::RwLock::new(BTreeMap::new());
+
+/// The runtime reserved `[at, at + len)` as a placeholder for the title.
+/// Splitting it (`MEM_PRESERVE_PLACEHOLDER`) and mapping into and out of
+/// it change nothing here; releasing it ([`title_memory_freed`]) does.
+pub fn title_memory_placeholder(at: usize, len: usize) {
+    if len == 0 || host_tells_placeholders() {
+        return;
+    }
+    let (first, end) = (at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
+    let mut p = PLACEHOLDERS.write().unwrap_or_else(|e| e.into_inner());
+    forget_placeholders(&mut p, first, end);
+    p.insert(first, end);
+}
+
+/// Takes `[first, end)` out of the known placeholders, cutting any that
+/// straddle its edges.
+fn forget_placeholders(p: &mut BTreeMap<usize, usize>, first: usize, end: usize) {
+    let mut cut = Vec::new();
+    if let Some((&from, &to)) = p.range(..first).next_back()
+        && to > first
+    {
+        cut.push((from, to));
+    }
+    cut.extend(p.range(first..end).map(|(&f, &t)| (f, t)));
+    for (from, to) in cut {
+        p.remove(&from);
+        if from < first {
+            p.insert(from, first);
+        }
+        if to > end {
+            p.insert(end, to);
+        }
+    }
+}
+
+/// Whether the host's `MemoryRegionInformationEx` flags a placeholder
+/// (Windows does; Wine 11 does not), asked once of a placeholder of our own.
+fn host_tells_placeholders() -> bool {
+    static TELLS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TELLS.get_or_init(|| {
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, VirtualAlloc2, VirtualFree};
+        // SAFETY: a reservation of our own, released before returning.
+        unsafe {
+            let at = VirtualAlloc2(
+                windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                std::ptr::null(),
+                BLOCK,
+                MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                PAGE_NOACCESS,
+                std::ptr::null_mut(),
+                0,
+            ) as usize;
+            if at == 0 {
+                return true;
+            }
+            let tells = host_placeholder(at / BLOCK);
+            VirtualFree(at as *mut _, 0, MEM_RELEASE);
+            if !tells {
+                tracing::info!("the host does not flag placeholders; the runtime's own reservations stand in");
+            }
+            tells
+        }
+    })
+}
+
+/// What the host says of `block` ([`placeholder`]).
+fn host_placeholder(block: usize) -> bool {
     /// `MEMORY_REGION_INFORMATION` (ntddk).
     #[repr(C)]
     #[derive(Default)]
@@ -3657,6 +3748,12 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
+    if !host_tells_placeholders() {
+        let mut p = PLACEHOLDERS.write().unwrap_or_else(|e| e.into_inner());
+        // (Released whole by its base: the reservation that starts there.)
+        let end = if len != 0 { at.saturating_add(len).div_ceil(BLOCK) } else { p.get(&(at / BLOCK)).copied().unwrap_or(at / BLOCK + 1) };
+        forget_placeholders(&mut p, at / BLOCK, end);
+    }
     if len != 0 {
         forget_views(at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
     } else if VIEWS.any(at / BLOCK, at / BLOCK + 1) {
@@ -4075,6 +4172,8 @@ mod tests {
                 std::ptr::null_mut(),
                 0,
             ) as usize;
+            // (as `xmem` tells of the title's: where the host does not flag placeholders)
+            super::title_memory_placeholder(p, blocks * BLOCK);
             assert_ne!(p, 0);
             for block in 0..blocks - 1 {
                 assert_ne!(
@@ -4478,6 +4577,8 @@ mod tests {
                 std::ptr::null_mut(),
                 0,
             ) as usize;
+            // (as `xmem` tells of the title's: where the host does not flag placeholders)
+            super::title_memory_placeholder(p, 3 * BLOCK);
             assert_ne!(p, 0);
             let section = CreateFileMappingW(
                 -1isize as _,
@@ -4570,6 +4671,8 @@ mod tests {
                 std::ptr::null_mut(),
                 0,
             ) as usize;
+            // (as `xmem` tells of the title's: where the host does not flag placeholders)
+            super::title_memory_placeholder(p, 3 * BLOCK);
             assert_ne!(p, 0);
             let section = CreateFileMappingW(
                 -1isize as _,
@@ -5461,6 +5564,8 @@ mod many_askers_tests {
                 std::ptr::null_mut(),
                 0,
             ) as usize;
+            // (as `xmem` tells of the title's: where the host does not flag placeholders)
+            super::title_memory_placeholder(at, BLOCKS * PAGE);
             let section =
                 CreateFileMappingW(-1isize as _, std::ptr::null(), PAGE_READWRITE, 0, (BLOCKS * PAGE) as u32, std::ptr::null());
             (at, section)
@@ -5547,6 +5652,8 @@ mod many_askers_tests {
                 std::ptr::null_mut(),
                 0,
             ) as usize;
+            // (as `xmem` tells of the title's: where the host does not flag placeholders)
+            super::title_memory_placeholder(at, BLOCKS * PAGE);
             for block in 0..BLOCKS - 1 {
                 VirtualFree((at + block * PAGE) as *mut _, PAGE, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
             }

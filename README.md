@@ -1,9 +1,48 @@
-# VIctory on an RX 7900 XTX
+# VIctory on Linux with an NVIDIA card
 
-A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer
-that runs an Xbox Series title natively on Windows from files the user supplies.
+A fork of the RX 7900 XTX fork of [VIctory](https://github.com/Marvisak/VIctory),
+a compatibility layer that runs an Xbox Series title natively on Windows from
+files the user supplies. **This fork's aim is to run it on Linux (Arch) with an
+NVIDIA RTX 3060 Ti**, under Wine with vkd3d-proton turning Direct3D 12 into
+Vulkan.
 
-## The goal
+## Where this fork stands (2026-11-27)
+
+| | |
+|---|---|
+| PC | Arch Linux, Ryzen 7 5700X3D, 32 GB RAM (+ 31 GB zram), RTX 3060 Ti 8 GB, driver 620.70 |
+| Build | The Windows binary cross-compiles from Linux with `cargo-xwin`, no code changes |
+| Under Wine 11.22 + Proton Experimental's vkd3d-proton | Starts; opens D3D12 on the card (reported as NVIDIA, wave32, DX12 Ultimate) |
+| The title | **Not run yet** |
+
+What is expected to get in the way, from what was seen so far (details in
+[docs/linux.md](docs/linux.md)):
+
+- vkd3d-proton allows 1,000,000 views in a heap; the title asks for 4,194,304.
+  Views past the limit read the null slot: missing or black textures are likely.
+- On NVIDIA the AMD tuning does not carry over: an RTX 3090 on Windows measured
+  about 530-545 ms a frame (below).
+- 8 GB of VRAM and 32 GB of RAM are under what was measured on the 7900 XTX
+  (10.5 GB and about 30 GB): use the Series S profile.
+
+### Quick start on Linux
+
+```bash
+git clone https://github.com/belmnn/VIctory-Belobug-NVIDIA
+cd VIctory-Belobug-NVIDIA
+cargo install --locked cargo-xwin
+scripts/play-linux.sh setup      # Wine prefix + vkd3d-proton and DXVK's dxgi from Proton
+scripts/play-linux.sh build
+scripts/play-linux.sh check      # the card, vendor=0x10de, "host D3D12 device ready"
+export VICTORY_GAME_DIR=/path/to/your/dump
+scripts/play-linux.sh victory shaders "$VICTORY_GAME_DIR"
+scripts/play-linux.sh run "$VICTORY_GAME_DIR/<executable>" --series-s
+```
+
+Everything below this line is the parent fork's, measured on Windows with an
+RX 7900 XTX, and is kept as the reference.
+
+## The parent fork's goal
 
 **A stable 30 fps or more without ray tracing, then as high a frame rate and as
 low frame times as the PC allows**, on an AMD RX 7900 XTX first and on PCs with
@@ -20,7 +59,7 @@ lighting that is too bright or too dark when walking indoors are next in line.
 copy of the game. It is not affiliated with or endorsed by the game's developer
 or publisher.
 
-## Where it stands (2026-11-26)
+## Where the parent fork stands on Windows (2026-11-26)
 
 The measurements below come from one Windows 11 PC with an Intel i9-12900K,
 64 GB of system RAM and a Radeon RX 7900 XTX (24 GB of dedicated video memory).
@@ -85,16 +124,15 @@ What is known to be wrong:
 
 ## How to run it
 
-On Linux (NVIDIA, under Wine + vkd3d-proton): see [docs/linux.md](docs/linux.md)
-and `scripts/play-linux.sh`.
+On Linux: the quick start above, and [docs/linux.md](docs/linux.md).
 
-You need Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader
+On Windows you need Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader
 model 6.6 and mesh shaders, Rust (the toolchain is pinned), the MSVC build
 tools, and your own dump of the title.
 
 ```powershell
-git clone https://github.com/avatarmanz/VIctory-7900XTX
-cd VIctory-7900XTX
+git clone https://github.com/belmnn/VIctory-Belobug-NVIDIA
+cd VIctory-Belobug-NVIDIA
 copy victory.example.toml victory.toml      # then set your paths, outside this folder
 cargo build --locked --profile diag -p victory --features diagnostics
 scripts\play.ps1 -Exe <path of your copy's executable>
@@ -143,7 +181,13 @@ Commands, debugging switches and upstream's own description:
 [docs/README-fxceless.md](docs/README-fxceless.md). Every `VICTORY_...` switch is
 described in a comment where it is read.
 
-## What is different here
+## What is different in this fork
+
+- `scripts/play-linux.sh` and [docs/linux.md](docs/linux.md): build from Linux,
+  run under Wine + vkd3d-proton, and the card reported as NVIDIA instead of
+  DXVK's default AMD disguise (which would send the runtime down its AMD-only paths).
+
+## What is different in the parent fork
 
 In short; the reasons and the measurements are in [docs/findings.md](docs/findings.md).
 
@@ -173,6 +217,8 @@ commits taken from elsewhere name the commit and its author.
 - **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its
   contributors: the loader, the runtime services, the Direct3D 12 back end and
   the shader recompiler.
+- **[avatarmanz/VIctory-7900XTX](https://github.com/avatarmanz/VIctory-7900XTX)**:
+  the RX 7900 XTX fork this one is forked from, and everything measured above.
 - **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)**: the fork
   this one started from, and the people whose pull requests it carries.
 - **[DexNom/VIctory](https://github.com/DexNom/VIctory)**: ray tracing fixes,
